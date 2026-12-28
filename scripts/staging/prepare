@@ -2,24 +2,35 @@
 # Run once as root on an empty, dedicated native staging VM.
 set -euo pipefail
 source "$(dirname "$0")/host.sh"
+count=${1:-1}
+[[ "$count" =~ ^(1|2|4|6)$ ]] || fail "Choose 1, 2, 4 or 6 staging workers"
 check_empty_host
 [[ ! -e "$stage" && ! -L "$stage" ]] || fail "Inspect existing staging state and run staging cleanup first"
-for controller in "${controllers[@]}"; do
-  check_controller "$controller"
-  [[ ! -e "$path" && ! -L "$path" ]] || fail "Pre-existing hierarchy $path"
+for ((slot=0; slot<count; slot++)); do
+  select_slot "$slot"
+  for controller in "${controllers[@]}"; do
+    check_controller "$controller"
+    [[ ! -e "$path" && ! -L "$path" ]] || fail "Pre-existing hierarchy $path"
+  done
 done
 
 # Host bind aliases of cgroupfs can be mistaken for controller roots by runc.
 # Compose binds these dedicated leaves directly into the worker namespace.
-install -d -m 0755 "$stage/boxes" "$stage/devices"
-mount -t tmpfs -o size=64m,nr_inodes=4096,mode=0755,nosuid,nodev,exec tmpfs "$stage/boxes"
-for controller in "${controllers[@]}"; do
-  check_controller "$controller"
-  mkdir -m 0755 "$path"
-  if [[ "$controller" == cpuset ]]; then
-    cat "$parent/cpuset.cpus" > "$path/cpuset.cpus"
-    cat "$parent/cpuset.mems" > "$path/cpuset.mems"
-  fi
+install -d -m 0755 "$stage/devices"
+printf '%s\n' "$count" > "$stage/workers"
+chmod 0644 "$stage/workers"
+for ((slot=0; slot<count; slot++)); do
+  select_slot "$slot"
+  install -d -m 0755 "$boxes"
+  mount -t tmpfs -o size=64m,nr_inodes=4096,mode=0755,nosuid,nodev,exec tmpfs "$boxes"
+  for controller in "${controllers[@]}"; do
+    check_controller "$controller"
+    mkdir -m 0755 "$path"
+    if [[ "$controller" == cpuset ]]; then
+      cat "$parent/cpuset.cpus" > "$path/cpuset.cpus"
+      cat "$parent/cpuset.mems" > "$path/cpuset.mems"
+    fi
+  done
 done
 for name in "${devices[@]}"; do
   touch "$stage/devices/$name"

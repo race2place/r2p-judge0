@@ -7,23 +7,40 @@ export R2P_API_DIGEST=example.invalid/api@sha256:$(openssl rand -hex 32)
 export R2P_WORKER_DIGEST=example.invalid/worker@sha256:$(openssl rand -hex 32)
 export R2P_POSTGRES_DIGEST=example.invalid/postgres@sha256:$(openssl rand -hex 32)
 compose=(docker compose --env-file deploy/r2p/staging.env.example -f deploy/r2p/compose.yml)
-"${compose[@]}" config --format json | python3 -c '
+for count in 1 2 4 6; do
+  python3 scripts/staging/layout.py "$count" |
+    docker compose --env-file deploy/r2p/staging.env.example -f - config --format json |
+    python3 -c '
 import json,sys
 services=json.load(sys.stdin)["services"]
-expected={"/r2p-cgroup/"+name: "/sys/fs/cgroup/"+name+"/r2p-judge0-staging"
-          for name in ("memory", "cpuacct", "cpuset")}
+workers=["worker"]+["worker"+str(i) for i in range(2,int(sys.argv[1])+1)]
+assert set(services)==set(workers+["db","migrate","api"])
+seen=set()
 for name, service in services.items():
-    mounts=[m for m in service.get("volumes",[]) if m["target"].startswith("/r2p-cgroup")
-            or m["source"].startswith(("/sys/fs/cgroup", "/run/r2p-staging/cgroups"))]
-    if name != "worker":
-        assert not mounts
+    mounts={m["target"]: m for m in service.get("volumes",[])}
+    if name not in workers:
+        assert not any(path.startswith("/r2p-cgroup") for path in mounts)
         continue
-    assert {m["target"]: m["source"] for m in mounts} == expected
-    for mount in mounts:
+    index=workers.index(name)
+    suffix="-"+str(index) if index else ""
+    assert service["environment"]["R2P_BOX_ID"]==str(index)
+    assert service["environment"]["R2P_PRIVATE_WORKER"]=="1"
+    assert mounts["/var/local/lib/isolate"]["source"]=="/run/r2p-staging/boxes"+suffix
+    assert mounts["/run/r2p-dev"]["read_only"] and mounts["/run/r2p"]["type"]=="volume"
+    for controller in ("memory","cpuacct","cpuset"):
+        mount=mounts["/r2p-cgroup/"+controller]
+        assert mount["source"]=="/sys/fs/cgroup/"+controller+"/r2p-judge0-staging"+suffix
         assert mount["type"]=="bind" and not mount.get("read_only")
         assert mount["bind"]["propagation"]=="rprivate" and not mount["bind"].get("create_host_path")
+    for mount in mounts.values():
+        if mount.get("read_only"):
+            continue
+        assert mount["source"] not in seen
+        seen.add(mount["source"])
+    assert len(mounts)==6 and len(service["tmpfs"])==3
     assert not service.get("privileged") and service["read_only"] and service["cap_drop"]==["ALL"]
-'
+' "$count"
+done
 "${compose[@]}" -f deploy/r2p/production.yml config --format json | python3 -c '
 import json,sys
 model=json.load(sys.stdin)

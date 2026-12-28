@@ -25,9 +25,15 @@ for target in worker api; do
   docker run "${options[@]}" --entrypoint /bin/bash "$image" -ec '
     test "$(id -u)" = 1000
     bundle check
-    bundle exec rails runner "raise unless Rails.env.production? && Evaluation.column_names.include?(\"deadline_at\")"
+    bundle exec rails runner "raise unless Rails.env.production? && Evaluation.column_names.include?(\"claimed_at\")"
     if test "${R2P_NATIVE_WORKER:-}" = 1; then
       test -u /usr/local/bin/isolate
+      grep -q "^num_boxes = 6$" /usr/local/etc/isolate
+      R2P_BOX_ID=5 bundle exec rails runner "
+        raise unless R2p::Sandbox::BOX.end_with?(\"/5\")
+        raise unless R2p::Sandbox.controllers.all? { |path| path.end_with?(\"/box-5\") }
+        raise unless R2p::Sandbox::ISOLATE.last == \"5\"
+      "
       grep -q "^cg_root = /r2p-cgroup$" /usr/local/etc/isolate
     else
       test ! -u /usr/local/bin/isolate

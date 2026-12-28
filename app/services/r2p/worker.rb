@@ -4,7 +4,7 @@ module R2p
       job = Evaluation.claim(worker_id: worker_id)
       return false unless job
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      queue_time = Time.current - job.created_at
+      queue_time = job.claimed_at - job.created_at
       deadline = Deadline.new(job.deadline_at - Evaluation.database_time,
         heartbeat: lambda do
           job.renew!

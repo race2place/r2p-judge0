@@ -1,0 +1,14 @@
+#!/bin/bash
+# Measure the already-running, identified stage only. Never change its topology.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+workers=${1:?Supply the prepared worker count}
+samples=${2:-12}
+[[ "$workers" =~ ^(1|2|4|6)$ && "$samples" =~ ^[1-9][0-9]?$ && "$samples" -ge 6 ]] ||
+  { echo "Usage: bash scripts/staging/scaling 1|2|4|6 [samples from 6 to 99]" >&2; exit 2; }
+python3 -B scripts/staging/benchmark.py --workers "$workers" --language 54 --cases 7 \
+  --samples "$((workers * 2))" --concurrency "$workers" --isolation
+for clients in 1 2 4 6; do
+  python3 -B scripts/staging/benchmark.py --language 54 --cases 20 --samples "$samples" \
+    --workers "$workers" --concurrency "$clients"
+done

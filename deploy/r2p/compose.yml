@@ -76,6 +76,7 @@ services:
     environment:
       <<: *settings
       R2P_PRIVATE_WORKER: "1"
+      R2P_BOX_ID: "0"
     init: true
     healthcheck:
       test: ["CMD", "ruby", "deploy/r2p/worker-health"]

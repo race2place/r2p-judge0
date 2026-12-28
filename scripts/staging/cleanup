@@ -19,27 +19,47 @@ fi
 for dir in "$stage/cgroups" "$stage/devices"; do
   if [[ -e "$dir" || -L "$dir" ]]; then check_plain_dir "$dir"; fi
 done
+count=1
+if [[ -e "$stage/workers" || -L "$stage/workers" ]]; then
+  [[ -f "$stage/workers" && ! -L "$stage/workers" && "$(stat -c %u "$stage/workers")" == 0 ]] ||
+    fail "Invalid worker count marker"
+  count=$(cat "$stage/workers")
+  [[ "$count" =~ ^(1|2|4|6)$ ]] || fail "Invalid worker count"
+fi
 mounts=()
 directories=()
-for controller in "${controllers[@]}"; do
-  check_controller "$controller"
-  alias_path="$stage/cgroups/$controller"
-  if [[ -e "$alias_path" || -L "$alias_path" ]]; then
-    check_directory "$alias_path"
-    if mountpoint -q "$alias_path"; then
-      [[ "$alias_path" -ef "$path" ]] || fail "Unexpected controller alias $alias_path"
-      mounts+=("$alias_path")
+for ((slot=0; slot<count; slot++)); do
+  select_slot "$slot"
+  for controller in "${controllers[@]}"; do
+    check_controller "$controller"
+    alias_path="$stage/cgroups/$controller"
+    if [[ "$slot" == 0 ]] && [[ -e "$alias_path" || -L "$alias_path" ]]; then
+      check_directory "$alias_path"
+      if mountpoint -q "$alias_path"; then
+        [[ "$alias_path" -ef "$path" ]] || fail "Unexpected controller alias $alias_path"
+        mounts+=("$alias_path")
+      fi
+      directories+=("$alias_path")
     fi
-    directories+=("$alias_path")
+    if [[ -e "$path" || -L "$path" ]]; then
+      check_plain_dir "$path"
+      [[ -f "$path/tasks" && -z "$(cat "$path/tasks" || echo unreadable)" ]] ||
+        fail "Active or unreadable controller $path"
+      children=$(find "$path" -mindepth 1 -maxdepth 1 -type d -print -quit)
+      [[ -z "$children" ]] || fail "Inspect remaining sandbox groups in $path"
+      directories+=("$path")
+    fi
+  done
+  if [[ -e "$boxes" || -L "$boxes" ]]; then
+    check_directory "$boxes"
+    if mountpoint -q "$boxes"; then
+      check_boxes
+      contents=$(find "$boxes" -mindepth 1 -print -quit)
+      [[ -z "$contents" ]] || fail "Sandbox evidence remains. Inspect before cleanup"
+      mounts+=("$boxes")
+    fi
   fi
-  if [[ -e "$path" || -L "$path" ]]; then
-    check_plain_dir "$path"
-    [[ -f "$path/tasks" && -z "$(cat "$path/tasks" || echo unreadable)" ]] ||
-      fail "Active or unreadable controller $path"
-    children=$(find "$path" -mindepth 1 -maxdepth 1 -type d -print -quit)
-    [[ -z "$children" ]] || fail "Inspect remaining sandbox groups in $path"
-    directories+=("$path")
-  fi
+  directories+=("$boxes")
 done
 files=()
 for name in "${devices[@]}"; do
@@ -54,22 +74,14 @@ for name in "${devices[@]}"; do
   fi
   files+=("$device")
 done
-if [[ -e "$stage/boxes" || -L "$stage/boxes" ]]; then
-  check_directory "$stage/boxes"
-  if mountpoint -q "$stage/boxes"; then
-    check_boxes
-    contents=$(find "$stage/boxes" -mindepth 1 -print -quit)
-    [[ -z "$contents" ]] || fail "Sandbox evidence remains. Inspect before cleanup"
-    mounts+=("$stage/boxes")
-  fi
-fi
-
 for target in "${mounts[@]}"; do umount "$target"; done
 for file in "${files[@]}"; do
   [[ -f "$file" && ! -s "$file" && ! -L "$file" ]] || fail "Unexpected device backing file $file"
   unlink "$file"
 done
-for dir in "${directories[@]}" "$stage/cgroups" "$stage/devices" "$stage/boxes" "$stage"; do
+for dir in "${directories[@]}" "$stage/cgroups" "$stage/devices"; do
   if [[ -d "$dir" ]]; then rmdir "$dir"; fi
 done
+if [[ -f "$stage/workers" ]]; then unlink "$stage/workers"; fi
+if [[ -d "$stage" ]]; then rmdir "$stage"; fi
 echo "Staging mounts and empty controller subtrees cleaned"

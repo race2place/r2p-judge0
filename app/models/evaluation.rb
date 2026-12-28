@@ -17,7 +17,7 @@ class Evaluation < ApplicationRecord
         next previous
       end
       raise Full if active.count >= R2p::Configuration::QUEUE_DEPTH || active.where(client: client).count >= R2p::Configuration::CLIENT_DEPTH
-      evaluation = create!(client: client, request_id: request.request_id,
+      evaluation = create!(created_at: database_time, client: client, request_id: request.request_id,
         fingerprint: request.fingerprint, token: SecureRandom.hex(32),
         language_id: request.language_id, mode: request.mode, source: request.source,
         limits: request.limits)
@@ -35,7 +35,7 @@ class Evaluation < ApplicationRecord
       now = database_time
       budget = R2p::Request.budget(job.language_id, job.evaluation_cases.count, job.limits)
       deadline = now + [budget, R2p::Configuration::JOB_SECONDS].min
-      job.update!(status: "running", attempt: job.attempt + 1, worker_id: worker_id,
+      job.update!(status: "running", claimed_at: now, attempt: job.attempt + 1, worker_id: worker_id,
         deadline_at: deadline, lease_until: [deadline, now + R2p::Configuration::LEASE_SECONDS].min)
       job
     end
@@ -86,7 +86,7 @@ class Evaluation < ApplicationRecord
     fenced(recovery: recovery) do
       next false if attempt >= 2
       evaluation_cases.update_all(result: nil, attempt: nil)
-      update!(status: "queued", lease_until: nil, deadline_at: nil, worker_id: nil, compilation: nil)
+      update!(status: "queued", claimed_at: nil, lease_until: nil, deadline_at: nil, worker_id: nil, compilation: nil)
       true
     end
   end

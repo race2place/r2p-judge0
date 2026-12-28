@@ -312,3 +312,33 @@ Local release candidate `phase5-rc1` built both image targets and passed
 `bash scripts/staging/verify phase5-rc1` with disposable PostgreSQL.
 The five Python staging tests passed with
 `python3 -B -m unittest discover -s scripts/staging -p 'test_*.py'`.
+
+## Staging worker scaling
+
+The [worker scaling guide](WORKER_SCALING.md) covers the explicit 1, 2,
+4 and 6 worker layouts, lifecycle, capacity checks and measurement procedure.
+PostgreSQL remains the queue. The existing admission, attempt fencing and
+case ordering are shared across slots. Claims now record database time and
+a partial unique index enforces one running evaluation per worker identity.
+
+Local verification used a disposable test database and isolated containers.
+
+* 41 Rails examples passed, including six concurrent owners, stale writes,
+  partial-attempt recovery, deadlines and duplicate request admission.
+* 21 staging tests passed. They cover isolation probe failures, prepared
+  layout validation, duplicated replicas, partial cleanup and busy slots.
+  Compose rendered all four layouts and the separate release overlay.
+* Under umask 077, both scale-rc1 images built. The disposable database
+  migrated and the non-root image checks verified slot 5, the six-box
+  configuration, restricted API and authenticated health.
+* Six concurrent PostgreSQL clients claimed 60 synthetic rows once each.
+  The telemetry dry run observed six owners, zero retries, zero deadlocks
+  and zero sampled waits. A separate advisory-lock control recorded one
+  blocked backend and one ungranted lock. These exercise measurement code
+  and queue primitives. They do not establish native execution capacity.
+* The worker image compiled the isolation fixture and ran the artifact in
+  two fresh directories. Reusing the first directory failed as intended.
+
+Native multi-worker sandbox execution, real controller checks, staging crash
+drills and the comparative performance series need the marked v1 staging
+host. The default remains one. No production sizing change has been made.

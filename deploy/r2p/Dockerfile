@@ -9,14 +9,17 @@ RUN rm -rf /api/* /api/.bundle /etc/cron.d/* /etc/sudoers.d/* && \
     install -d -m 0755 /api/scripts
 COPY Gemfile Gemfile.lock ./
 RUN bundle install --jobs 4 --retry 2 && bundle check
-ADD application.tar /api/
-RUN install -m 0755 /api/deploy/r2p/entrypoint /usr/local/bin/r2p-entrypoint && \
+ADD --chown=0:0 application.tar /api/
+RUN chmod -R u=rwX,go=rX /api/app /api/bin /api/config /api/db /api/lib /api/scripts /api/deploy && \
+    chmod 0644 /api/Gemfile /api/Gemfile.lock /api/Rakefile /api/config.ru /api/LICENSE && \
+    install -m 0755 /api/deploy/r2p/entrypoint /usr/local/bin/r2p-entrypoint && \
     sed -i 's/^num_boxes = .*/num_boxes = 1/' /usr/local/etc/isolate
 ENTRYPOINT ["/usr/local/bin/r2p-entrypoint"]
 USER judge0
 FROM runtime AS worker
 USER root
-RUN sed -i 's@^cg_root = .*@cg_root = /r2p-cgroup@' /usr/local/etc/isolate
+RUN sed -i 's/^num_boxes = .*/num_boxes = 6/' /usr/local/etc/isolate && \
+    sed -i 's@^cg_root = .*@cg_root = /r2p-cgroup@' /usr/local/etc/isolate
 ENV R2P_NATIVE_WORKER=1
 USER judge0
 CMD ["worker"]

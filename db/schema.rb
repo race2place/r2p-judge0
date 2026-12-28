@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_12_29_000000) do
+ActiveRecord::Schema.define(version: 2026_12_30_000000) do
 
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
@@ -48,6 +48,8 @@ ActiveRecord::Schema.define(version: 2026_12_29_000000) do
     t.datetime "updated_at", precision: 6, null: false
     t.string "worker_id"
     t.datetime "deadline_at"
+    t.datetime "claimed_at", precision: 6
+    t.index ["worker_id"], name: "one_running_evaluation_per_worker", unique: true, where: "(((status)::text = 'running'::text) AND (worker_id IS NOT NULL))"
     t.index ["client", "request_id"], name: "index_evaluations_on_client_and_request_id", unique: true
     t.index ["finished_at"], name: "index_evaluations_on_finished_at"
     t.index ["status", "lease_until"], name: "index_evaluations_on_status_and_lease_until"

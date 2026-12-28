@@ -3,11 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 tag=${1:?Provide a versioned image tag}
 [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ && "$tag" != latest ]]
+umask 077
 mkdir -p tmp
 context=$(mktemp -d "$PWD/tmp/r2p-image.XXXXXXXX")
 trap 'rm -rf -- "$context"' EXIT
-cp Gemfile Gemfile.lock "$context/"
-tar --exclude='config/master.key' --exclude='config/credentials*' --exclude='*.pem' --exclude='*.key' \
+install -m 0644 Gemfile Gemfile.lock "$context/"
+tar --mode='u=rwX,go=rX' --exclude='config/master.key' --exclude='config/credentials*' --exclude='*.pem' --exclude='*.key' \
   --exclude='*.env' --exclude='*.p12' --exclude='*.pfx' -cf "$context/application.tar" app bin config db lib config.ru Rakefile LICENSE scripts/r2p-worker deploy/r2p/entrypoint deploy/r2p/worker-health
 for target in worker api; do
   docker build --file deploy/r2p/Dockerfile --target "$target" --tag "r2p-judge0-$target:$tag" "$context"

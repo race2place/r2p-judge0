@@ -2,14 +2,18 @@
 
 Use a dedicated, disposable Linux x86-64 staging VM with cgroup v1,
 Docker Engine, Compose v2, Bash, Python 3 and OpenSSL. The deployment
-uses a separate database, an evaluation-only API and one exclusive
-worker installation. A host running legacy Judge0 must never receive
+uses a separate database, an evaluation-only API and a configurable set of exclusive
+worker slots. A host running legacy Judge0 must never receive
 these mounts. Use a separate staging VM even when production already
 uses cgroup v1.
 
 The local laptop uses cgroup v2. The staging launcher and benchmark
 refuse that host. QEMU is useful for correctness tests. Only a native
 staging run can provide capacity evidence.
+
+The default is one worker. For 1, 2, 4 and 6 worker layouts see the
+[worker scaling guide](WORKER_SCALING.md). Rebuild both images before
+changing counts. Each worker needs a separate prepared slot.
 
 ## Build and start
 

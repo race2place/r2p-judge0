@@ -13,8 +13,10 @@ module R2p
     ROOT = "/var/local/lib/isolate"
     CG_ROOT = ENV["R2P_NATIVE_WORKER"] == "1" ? "/r2p-cgroup" : "/sys/fs/cgroup"
     PRIVATE = "/run/r2p"
-    BOX = "#{ROOT}/0"
-    ISOLATE = %w[/usr/local/bin/isolate --cg -b 0].freeze
+    BOX_ID = ENV.fetch("R2P_BOX_ID", "0")
+    raise Failure unless BOX_ID.match?(/\A[0-5]\z/)
+    BOX = "#{ROOT}/#{BOX_ID}"
+    ISOLATE = ["/usr/local/bin/isolate", "--cg", "-b", BOX_ID].freeze
     DEVICES = "/run/r2p-dev"
     OUTPUT = 64 * 1024
 
@@ -66,7 +68,7 @@ module R2p
     end
 
     def self.controllers
-      %w[memory cpuacct cpuset].map { |name| "#{CG_ROOT}/#{name}/box-0" }
+      %w[memory cpuacct cpuset].map { |name| "#{CG_ROOT}/#{name}/box-#{BOX_ID}" }
     end
 
     def self.clean?

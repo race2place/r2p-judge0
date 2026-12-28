@@ -38,14 +38,20 @@ check_directory() {
      "$(stat -c %a "$1")" =~ ^(755|700)$ ]] || fail "Unexpected staging directory: $1"
 }
 
+select_slot() {
+  suffix=""
+  if (( $1 > 0 )); then suffix="-$1"; fi
+  boxes="$stage/boxes$suffix"
+}
+
 check_boxes() {
-  [[ ! -L "$stage/boxes" && "$(stat -fc %T "$stage/boxes")" == tmpfs ]] &&
-    mountpoint -q "$stage/boxes" || fail "Missing staging tmpfs"
+  [[ ! -L "$boxes" && "$(stat -fc %T "$boxes")" == tmpfs ]] &&
+    mountpoint -q "$boxes" || fail "Missing staging tmpfs"
 }
 
 check_controller() {
   parent="/sys/fs/cgroup/$1"
-  path="$parent/$project"
+  path="$parent/$project$suffix"
   [[ "$(stat -fc %T "$parent")" == cgroupfs && -f "$parent/tasks" ]] ||
     fail "Missing v1 controller: $parent"
 }

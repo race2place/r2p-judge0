@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Native, evaluation-only benchmark. Never send credentials to another host."""
 import argparse
+import queue_metrics
 import base64
 import concurrent.futures
 import json
@@ -67,10 +68,24 @@ def request(token, path, payload=None):
         return response.status, json.load(response)
 
 
-def run_job(token, language, cases, limits, mode):
+def run_job(token, language, cases, limits, mode, isolation=False):
     body = {"schema_version": 1, "mode": mode, "language_id": language,
             "request_id": uuid.uuid4().hex, "source_code": SOURCES[language],
             "limits": limits, "test_cases": cases}
+    if isolation:
+        # Every suite embeds a distinct compile-time value. The same marker
+        # must be creatable exactly once inside every fresh case directory.
+        body["source_code"] = """#include <iostream>
+#include <fcntl.h>
+#include <unistd.h>
+int main() {
+  int fd = open("slot-probe", O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (fd < 0) return 9;
+  close(fd);
+  int n;
+  std::cin >> n;
+  std::cout << "%s:" << n * 2;
+}""" % body["request_id"]
     start = time.monotonic()
     status, job = request(token, "", body)
     if status != 202:
@@ -87,23 +102,25 @@ def run_job(token, language, cases, limits, mode):
             raise RuntimeError("Wrong result count")
         for case, row in zip(cases, rows):
             expected = str(int(case["stdin"]) * 2).encode()
+            if isolation:
+                expected = body["request_id"].encode() + b":" + expected
             if (row["id"] != case["id"] or row["status"] != "executed" or
                     base64.b64decode(row["stdout_base64"], validate=True) != expected):
                 raise RuntimeError("Result mismatch")
         prep = result["compilation"]
-        return {"elapsed": time.monotonic() - start, "prep_cpu": prep["cpu_time_seconds"],
+        return {"request_id": body["request_id"], "elapsed": time.monotonic() - start, "prep_cpu": prep["cpu_time_seconds"],
                 "case_cpu": sum(x["cpu_time_seconds"] for x in rows),
                 "peak_kb": max([prep["memory_kb"]] + [x["memory_kb"] for x in rows])}
     raise TimeoutError("Job did not terminate")
 
 
-def measure(token, language, count, limits, split, trial):
+def measure(token, language, count, limits, split, trial, isolation=False):
     cases = [{"id": str(i), "stdin": str(trial * count + i)} for i in range(count)]
     start = time.monotonic()
     jobs = []
     for batch in ([[case] for case in cases] if split else [cases]):
-        jobs.append(run_job(token, language, batch, limits, "submit" if trial % 2 else "run"))
-    return {"seconds": time.monotonic() - start, "jobs": len(jobs),
+        jobs.append(run_job(token, language, batch, limits, "submit" if trial % 2 else "run", isolation))
+    return {"request_ids": [j["request_id"] for j in jobs], "seconds": time.monotonic() - start, "jobs": len(jobs),
             "preparation_cpu": sum(j["prep_cpu"] for j in jobs),
             "execution_cpu": sum(j["case_cpu"] for j in jobs),
             "peak_kb": max(j["peak_kb"] for j in jobs)}
@@ -127,7 +144,11 @@ def main():
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--compare", action="store_true", help="also measure individual evaluation requests")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4, 6))
+    parser.add_argument("--isolation", action="store_true", help="check private case files and per-suite artifacts")
     args = parser.parse_args()
+    if args.isolation and (args.language != 54 or args.cases < 2 or args.compare):
+        parser.error("Isolation checks require C++ suites with multiple cases")
     if not 1 <= args.samples <= 100 or not 1 <= args.concurrency <= min(64, args.samples):
         parser.error("Use 1–100 samples and at most 64 simultaneous requests")
     settings = configuration()
@@ -149,12 +170,17 @@ def main():
     limits["wall_time_limit"] = min(limits["wall_time_limit"], math.floor(wall * 10) / 10)
     if limits["wall_time_limit"] < limits["cpu_time_limit"]:
         parser.error("Requested suite cannot fit the configured job budget")
+    database, workers = queue_metrics.inventory()
+    if args.workers and workers != args.workers:
+        raise SystemExit("Worker count does not match the requested layout")
+    if args.isolation and args.concurrency < workers:
+        parser.error("Exercise every prepared worker concurrently")
     images = {}
     for target in ("worker", "api"):
         image = "r2p-judge0-%s:%s" % (target, settings["R2P_IMAGE_TAG"])
         images[target] = subprocess.check_output(["docker", "image", "inspect", image,
                                                   "--format", "{{.Id}}"], text=True).strip()
-    report = {"images": images, "kernel": platform.release(), "cpus": os.cpu_count(), "image_tag": settings["R2P_IMAGE_TAG"],
+    report = {"workers": workers, "isolation": args.isolation, "images": images, "kernel": platform.release(), "cpus": os.cpu_count(), "image_tag": settings["R2P_IMAGE_TAG"],
               "language": args.language, "cases": args.cases, "concurrency": args.concurrency,
               "limits": limits, "capabilities": caps, "runs": []}
     path = ROOT / "deploy/r2p" / ("benchmark-" + uuid.uuid4().hex + ".json")
@@ -163,12 +189,14 @@ def main():
         report["runs"].append(run)
         stop = threading.Event()
         sampler = threading.Thread(target=host_sample, args=(stop, run["host"]))
+        metrics = queue_metrics.Database(database)
+        metrics.start()
         sampler.start()
         started = time.monotonic()
         try:
             with concurrent.futures.ThreadPoolExecutor(args.concurrency) as pool:
                 for index in range(0, args.samples, args.concurrency):
-                    group = [pool.submit(measure, token, args.language, args.cases, limits, split, trial)
+                    group = [pool.submit(measure, token, args.language, args.cases, limits, split, trial, args.isolation)
                              for trial in range(index, min(index + args.concurrency, args.samples))]
                     for future in group:
                         run["samples"].append(future.result())
@@ -177,10 +205,17 @@ def main():
             raise
         finally:
             stop.set()
-            sampler.join()
             run["elapsed"] = time.monotonic() - started
+            sampler.join()
+            try:
+                metrics.finish(run)
+                if args.isolation and (run["queue"]["workers_used"] != workers or run["queue"]["retries"]):
+                    raise RuntimeError("Require clean evidence from every worker")
+            except Exception as error:
+                run["errors"].append({"telemetry": type(error).__name__})
             times = sorted(x["seconds"] for x in run["samples"])
             if times:
+                run["mean_seconds"] = sum(times) / len(times)
                 run["suites_per_second"] = len(times) / run["elapsed"]
                 run["percentiles"] = {str(p): times[math.ceil(len(times)*p/100)-1] for p in (50, 95, 99)}
             if len(run["host"]) >= 2:
@@ -194,6 +229,8 @@ def main():
                 run["host_peak_used_kb"] = max(row["memory_used_kb"] for row in run["host"])
             with os.fdopen(os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as output:
                 json.dump(report, output, indent=2)
+            if any("telemetry" in error for error in run["errors"]):
+                raise RuntimeError("Incomplete database telemetry: " + str(path))
     print(path)
 
 

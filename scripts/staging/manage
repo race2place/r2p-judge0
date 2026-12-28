@@ -7,29 +7,80 @@ check_host
 [[ -f "$file" && ! -L "$file" && -r "$file" && "$(stat -c %a "$file")" == 600 ]] ||
   fail "Run manage as the owner of the private mode-0600 staging.env file"
 compose=(docker compose --project-name r2p-judge0-staging --env-file "$file" -f deploy/r2p/compose.yml)
+count=1
+if [[ -f "$stage/workers" ]]; then
+  [[ ! -L "$stage/workers" && "$(stat -c %u "$stage/workers")" == 0 && "$(stat -c %a "$stage/workers")" == 644 ]] ||
+    fail "Invalid worker count marker"
+  count=$(cat "$stage/workers")
+  [[ "$count" =~ ^(1|2|4|6)$ ]] || fail "Invalid worker count"
+fi
+services=(worker)
+if (( count > 1 )); then
+  model=$(mktemp)
+  trap 'unlink "$model"' EXIT
+  python3 scripts/staging/layout.py "$count" > "$model"
+  compose[${#compose[@]}-1]="$model"
+  for ((i=2; i<=count; i++)); do services+=("worker$i"); done
+fi
 case "${1:-}" in
   start)
     [[ ! -e "$stage/cgroups" && ! -L "$stage/cgroups" ]] ||
       fail "Legacy staging aliases detected. Stop staging and run sudo bash scripts/staging/cleanup"
     check_directory "$stage"
+    [[ -f "$stage/workers" ]] || fail "Reprepare staging with a worker count marker"
     check_directory "$stage/devices"
-    check_boxes
     for name in "${devices[@]}"; do
       device="$stage/devices/$name"
       mountpoint -q "$device"
       [[ -c "$device" && "$device" -ef "/dev/$name" ]]
     done
-    for controller in "${controllers[@]}"; do
-      check_controller "$controller"
-      check_directory "$path"
-      [[ -f "$path/tasks" ]] ||
-        fail "Missing staging controller $path. Run sudo bash scripts/staging/prepare"
+    declare -A owners=()
+    reserve() {
+      local key
+      key=$(stat -Lc '%d:%i' "$1")
+      [[ -z "${owners[$key]:-}" ]] || fail "Duplicate sandbox mount: $1"
+      owners[$key]="$1"
+    }
+    for ((slot=0; slot<count; slot++)); do
+      select_slot "$slot"
+      check_boxes
+      reserve "$boxes"
+      for controller in "${controllers[@]}"; do
+        check_controller "$controller"
+        check_directory "$path"
+        reserve "$path"
+        [[ -f "$path/tasks" ]] ||
+          fail "Missing staging controller $path. Run sudo bash scripts/staging/prepare"
+      done
     done
     "${compose[@]}" up -d --wait --wait-timeout 120
-    "${compose[@]}" exec -T worker bundle exec rails runner 'R2p::Sandbox.check_environment!'
+    declare -A identities=()
+    for ((slot=0; slot<count; slot++)); do
+      select_slot "$slot"
+      expected=$(stat -Lc '%d:%i' "$boxes")
+      for controller in "${controllers[@]}"; do
+        check_controller "$controller"
+        expected+=" $(stat -Lc '%d:%i' "$path")"
+      done
+      # Validate the actual kernel objects inside the container as well as
+      # the planned sources. A health check alone cannot detect swapped slots.
+      result=$("${compose[@]}" exec -T "${services[$slot]}" bundle exec rails runner '
+        sandbox = R2p::Sandbox
+        sandbox.check_environment!
+        paths = [sandbox::ROOT] + sandbox.controllers.map { |dir| File.dirname(dir) }
+        mounts = paths.map { |dir| stat = File.stat(dir); "#{stat.dev}:#{stat.ino}" }
+        puts (["slot", sandbox::BOX_ID, File.binread("#{sandbox::PRIVATE}/worker.id", 33)] + mounts).join(" ")
+      ')
+      read -r marker index identity sources <<< "$(tail -n 1 <<< "$result")"
+      [[ "$marker" == slot && "$index" == "$slot" && "$identity" =~ ^[a-f0-9]{32}$ &&
+         "$sources" == "$expected" ]] || fail "Worker slot $slot failed runtime isolation checks"
+      [[ -z "${identities[$identity]:-}" ]] || fail "Duplicate worker identity"
+      identities[$identity]=1
+    done
+    echo "Verified $count independent staging slots"
     ;;
   status) "${compose[@]}" ps ;;
   stop) "${compose[@]}" down ;;
-  logs) "${compose[@]}" logs --tail 100 worker ;;
+  logs) "${compose[@]}" logs --tail 100 "${services[@]}" ;;
   *) echo "Usage: bash scripts/staging/manage start|status|stop|logs" >&2; exit 2 ;;
 esac
