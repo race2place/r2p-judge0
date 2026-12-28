@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:16.2
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: r2p_test
+      POSTGRES_PASSWORD: r2p_test_only
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "r2p_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  redis:
+    image: redis:7.2.4
+    command: ["redis-server", "--save", ""]
+    tmpfs:
+      - /data
+  specs:
+    image: r2p-judge0-spec:1.13.1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      RAILS_ENV: test
+      POSTGRES_HOST: db
+      POSTGRES_DB: r2p_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: r2p_test_only
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      RAILS_MAX_THREADS: 8
+      RAILS_SERVER_PROCESSES: 1
+    volumes:
+      - ../../tmp/r2p-spec.tar:/checkout.tar:ro
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        tar -xf /checkout.tar -C /api
+        bundle exec rails db:schema:load
+        bundle exec rails db:migrate
+        bundle exec rspec --no-color
+    user: root
+networks:
+  default:
+    internal: true

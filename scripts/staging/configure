@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tag=${1:?Specify the image tag}
+[[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ && "$tag" != latest ]]
+umask 077
+set -o noclobber
+{
+  printf 'R2P_IMAGE_TAG=%s\n' "$tag"
+  printf 'R2P_STAGE_ID=%s\n' "$(openssl rand -hex 16)"
+  printf 'R2P_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+  printf 'R2P_SECRET_KEY_BASE=%s\n' "$(openssl rand -hex 64)"
+  printf 'R2P_SERVICE_TOKEN=%s\n' "$(openssl rand -hex 32)"
+} > deploy/r2p/staging.env

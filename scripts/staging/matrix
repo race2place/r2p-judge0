@@ -1,0 +1,12 @@
+#!/bin/bash
+# Every invocation of benchmark.py checks local stage identity and verifies all outputs.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+samples=${1:?Supply a sample count per measurement}
+clients=${2:?Supply the requested client concurrency}
+for language in 54 62 63 71; do
+  for count in 1 5 20 50; do
+    python3 scripts/staging/benchmark.py --language "$language" --cases "$count" \
+      --samples "$samples" --concurrency "$clients" --compare
+  done
+done

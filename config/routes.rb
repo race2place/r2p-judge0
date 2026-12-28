@@ -1,5 +1,8 @@
 Rails.application.routes.draw do
   root 'home#index'
+  get "evaluations/capabilities", to: "evaluations#capabilities"
+  get "evaluations/health", to: "evaluations#health"
+  resources :evaluations, only: [:create, :show], param: :token
 
   resources :submissions, only: [:index, :show, :create, :destroy], param: :token do
     post 'batch', to: 'submissions#batch_create', on: :collection

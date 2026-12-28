@@ -1,0 +1,119 @@
+#!/bin/bash
+set -euo pipefail
+test "${R2P_VM_GUEST:-}" = 1
+export POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres POSTGRES_DB=r2p_test
+export REDIS_HOST=127.0.0.1 REDIS_PORT=6379
+export RAILS_ENV=test JUDGE0_VERSION=1.13.1
+export RAILS_MAX_THREADS=4 RAILS_SERVER_PROCESSES=1
+export ALLOW_ENABLE_NETWORK=false ENABLE_NETWORK=false
+for service in pg redis; do
+  mount --bind /dev /run/$service/dev
+  mount -t proc proc /run/$service/proc
+done
+chroot /run/pg /bin/bash -ec '
+  export PATH=/usr/lib/postgresql/16/bin:$PATH
+  install -d -o postgres /tmp/db /run/postgresql
+  su -s /bin/bash postgres -c "initdb -D /tmp/db -A trust --no-locale -E UTF8 >/dev/null
+    pg_ctl -D /tmp/db -l /tmp/db.log -o \"-h 127.0.0.1\" -w start"
+'
+chroot /run/redis redis-server --bind 127.0.0.1 --daemonize yes --save ""
+export R2P_API_TEST=0
+if [[ "${1:-}" == api || "${1:-}" == retry || "${1:-}" == restart ]]; then export R2P_API_TEST=1; fi
+export R2P_TEST_MODE="${1:-}"
+export R2P_ENABLED=true R2P_PRIVATE_WORKER=1 R2P_CLIENTS="test=0123456789012345678901234567890123456789"
+install -d -m 700 -o judge0 /run/r2p
+mount -t tmpfs -o size=64M,nr_inodes=4096,mode=0755 tmpfs /var/local/lib/isolate
+cat > /tmp/baseline.rb <<'RUBY'
+session = ActionDispatch::Integration::Session.new(Rails.application)
+source = '#include <iostream>
+int main(){ int x; std::cin >> x; std::cout << x * 2; }'
+if ENV["R2P_TEST_MODE"] == "batch"
+  items = [2, 3].map { |n| {language_id: 54, source_code: source, stdin: n.to_s} }
+  session.post "/submissions/batch?base64_encoded=false", params: {submissions: items}, as: :json
+  raise unless session.response.status == 201
+  tokens = JSON.parse(session.response.body).map { |item| item.fetch("token") }
+  raise unless tokens.size == 2
+  2.times { Resque.reserve(ENV.fetch("JUDGE0_VERSION")).perform }
+  session.get "/submissions/batch", params: {tokens: tokens.join(","), base64_encoded: "false"}
+  results = JSON.parse(session.response.body).fetch("submissions")
+  raise unless results.map { |item| item["stdout"] } == %w[4 6]
+  raise unless results.all? { |item| item.dig("status", "id") == 3 }
+  puts "Legacy batch passed"
+  exit
+end
+if ENV["R2P_API_TEST"] == "1"
+  headers = {"X-R2P-Token" => ENV.fetch("R2P_CLIENTS").split("=").last}
+  cases = 5.times.map { |i| {id: "tc-#{i}", stdin: i.to_s} }
+  session.post "/evaluations", params: {schema_version: 1, request_id: "vm-1", mode: "submit", language_id: 54, source_code: source, test_cases: cases}, headers: headers, as: :json
+  raise session.response.body unless session.response.status == 202
+  token = JSON.parse(session.response.body).fetch("token")
+  if ENV["R2P_TEST_MODE"] == "retry"
+    ActiveRecord::Base.connection.execute(<<~SQL)
+      CREATE FUNCTION fail_first_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.attempt = 1 AND NEW.position = 1 AND NEW.result->>'status' = 'executed' THEN
+          RAISE EXCEPTION 'synthetic serialization failure' USING ERRCODE = '40001';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER simulate_failure BEFORE UPDATE ON evaluation_cases
+        FOR EACH ROW EXECUTE FUNCTION fail_first_attempt();
+    SQL
+    R2p::Worker.process_one
+    evaluation = Evaluation.find_by!(token: token)
+    raise unless evaluation.status == "queued" && evaluation.evaluation_cases.all? { |item| item.result.nil? }
+  end
+  if ENV["R2P_TEST_MODE"] == "restart"
+    original = Evaluation.find_by!(token: token)
+    pid = fork do
+      ActiveRecord::Base.connection_pool.disconnect!
+      R2p::Recovery.supervise do |owner|
+        job = Evaluation.claim(worker_id: owner)
+        job.record_case!(0, {status: "executed"})
+        Process.kill("KILL", Process.pid)
+      end
+    end
+    raise unless Process.wait2(pid).last.signaled?
+    ActiveRecord::Base.connection_pool.disconnect!
+    R2p::Recovery.supervise do |owner|
+      Evaluation.resume_owned!(owner)
+      R2p::Worker.process_one(worker_id: owner)
+    end
+    raise unless original.reload.attempt == 2 && original.evaluation_cases.pluck(:attempt).uniq == [2]
+  else
+    R2p::Worker.process_one
+  end
+  session.get "/evaluations/#{token}", headers: headers
+  result = JSON.parse(session.response.body)
+  puts result.to_json
+  raise unless result["status"] == "completed" && result["results"].map { |r| Base64.decode64(r["stdout_base64"]) } == %w[0 2 4 6 8]
+  exit
+end
+5.times do |n|
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  session.post '/submissions?base64_encoded=false', params: {language_id: 54, source_code: source, stdin: n.to_s}, as: :json
+  raise session.response.body unless session.response.status == 201
+  job = Resque.reserve(ENV.fetch('JUDGE0_VERSION'))
+  job.perform
+  submission = Submission.find_by!(token: JSON.parse(session.response.body).fetch('token'))
+  raise submission.status.name unless submission.status == Status.ac && submission.stdout == (n * 2).to_s
+  puts "LEGACY case=#{n} cpu=#{submission.time} wall=#{submission.wall_time} total=#{Process.clock_gettime(Process::CLOCK_MONOTONIC)-start}"
+end
+RUBY
+echo "127.0.0.1 none" >> /etc/hosts
+cd /api
+chown -R judge0:judge0 log tmp
+su -s /bin/bash judge0 -c 'bundle exec rails db:create db:schema:load db:migrate db:seed'
+if [[ "${1:-}" == server ]]; then
+  export R2P_CLIENTS="dev=$(cat /run/dev-token)" PORT=2358
+  export AUTHN_TOKEN="${R2P_CLIENTS#*=}" AUTHN_HEADER=X-R2P-Token
+  export ENABLE_CALLBACKS=false ENABLE_ADDITIONAL_FILES=false
+  su -s /bin/bash judge0 -c 'bash scripts/r2p-worker' &
+  (sleep 45
+    curl -sS --max-time 10 -o /dev/null -w "guest probe HTTP %{http_code}\n" http://10.0.2.15:2358/evaluations/capabilities
+  ) &
+  su -s /bin/bash judge0 -c 'bundle exec rails server -b 10.0.2.15 -p 2358'
+else
+  su -s /bin/bash judge0 -c 'bundle exec rails runner /tmp/baseline.rb'
+fi

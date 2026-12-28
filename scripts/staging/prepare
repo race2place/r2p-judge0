@@ -1,0 +1,33 @@
+#!/bin/bash
+# Run once as root on an empty, dedicated native staging VM.
+set -euo pipefail
+[[ "$(stat -fc %T /sys/fs/cgroup)" != cgroup2fs ]] || { echo 'Native cgroup v1 required' >&2; exit 1; }
+[[ "$(stat -c %u /etc/r2p-staging-host)" == 0 && ! -L /etc/r2p-staging-host ]]
+[[ "$(id -u)" == 0 && -f /etc/r2p-staging-host && "$(cat /etc/r2p-staging-host)" == "$(cat /etc/machine-id)" ]]
+[[ -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" && "$(docker context show)" == default ]]
+[[ "$(docker info --format '{{.CgroupVersion}}')" == 1 ]]
+[[ -z "$(docker ps -q)" ]] || { echo 'Staging host must be empty' >&2; exit 1; }
+root=/run/r2p-staging/cgroups
+[[ ! -e /run/r2p-staging ]] || { echo 'Existing staging mounts require inspection' >&2; exit 1; }
+install -d -m 0755 /run/r2p-staging/boxes
+mount -t tmpfs -o size=64m,nr_inodes=4096,mode=0755,nosuid,nodev,exec tmpfs /run/r2p-staging/boxes
+install -d -m 0700 "$root"
+for controller in memory cpuacct cpuset; do
+  parent="/sys/fs/cgroup/$controller"
+  [[ "$(stat -fc %T "$parent")" == cgroupfs ]]
+  path="$parent/r2p-judge0-staging"
+  [[ ! -e "$path" ]] || { echo "Pre-existing hierarchy $path" >&2; exit 1; }
+  mkdir "$path"
+  if [[ "$controller" == cpuset ]]; then
+    cat "$parent/cpuset.cpus" > "$path/cpuset.cpus"
+    cat "$parent/cpuset.mems" > "$path/cpuset.mems"
+  fi
+  mkdir "$root/$controller"
+  mount --bind "$path" "$root/$controller"
+done
+dev=/run/r2p-staging/devices
+install -d -m 0755 "$dev"
+for name in null zero random urandom; do
+  touch "$dev/$name"
+  mount --bind "/dev/$name" "$dev/$name"
+done

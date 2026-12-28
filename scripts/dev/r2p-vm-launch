@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+mkdir -p /tmp/ram/{dev,root,proc,sys}
+cp /bin/busybox /tmp/ram/busybox
+cp /init /tmp/ram/init
+cp /task /tmp/ram/task
+printf "%s" "$R2P_TEST_MODE" > /tmp/ram/mode
+cp /application.tar /tmp/ram/
+cp /lib/modules/*/kernel/drivers/block/virtio_blk.ko /tmp/ram/
+chmod +x /tmp/ram/init
+cd /tmp/ram
+network=(-nic none)
+deadline=(timeout 300)
+if [[ "$R2P_TEST_MODE" == server ]]; then
+  cp /dev-token /tmp/ram/token
+  for module in failover net_failover virtio_net; do
+    cp "$(find /lib/modules -name "$module.ko" -print -quit)" /tmp/ram/
+  done
+  network=(-nic user,model=virtio-net-pci,restrict=on,hostfwd=tcp:0.0.0.0:2358-10.0.2.15:2358)
+  deadline=()
+fi
+find . | cpio -o -H newc --quiet > /tmp/initrd
+"${deadline[@]}" qemu-system-x86_64 -machine accel=tcg -cpu qemu64 -m 2048 -smp 2 \
+  -nodefaults -no-reboot -nographic -serial stdio -monitor none "${network[@]}" \
+  -kernel /kernel -initrd /tmp/initrd \
+  -append "console=ttyS0 quiet panic=1" \
+  -drive file=/disk,format=raw,if=virtio,snapshot=on \
+  -drive file=/pg,format=raw,if=virtio,snapshot=on \
+  -drive file=/redis,format=raw,if=virtio,snapshot=on \
+  -drive file=/gems,format=raw,if=virtio,snapshot=on

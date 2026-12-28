@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+: "${POSTGRES_HOST:?}" "${POSTGRES_USER:?}" "${POSTGRES_DB:?}" "${POSTGRES_PASSWORD:?}" "${SECRET_KEY_BASE:?}"
+test "$R2P_EVALUATIONS_ONLY" = true
+test "$R2P_ENABLED" = true
+case "${1:-}" in
+  migrate) exec bundle exec rails db:migrate ;;
+  worker)
+    test "${R2P_PRIVATE_WORKER:-}" = 1
+    exec bash scripts/r2p-worker ;;
+  api)
+    : "${R2P_CLIENTS:?}"
+    exec bundle exec puma -C config/puma.rb ;;
+  *) exit 2 ;;
+esac

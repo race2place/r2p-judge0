@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Exercise the development HTTP service with synthetic cases."""
+import base64
+import json
+import time
+import urllib.request
+from pathlib import Path
+
+URL = "http://127.0.0.1:2359/evaluations"
+TOKEN = Path("tmp/r2p-vm/dev-token").read_text().strip()
+
+
+def request(path, payload=None):
+    raw = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(URL + path, data=raw, headers={
+        "X-R2P-Token": TOKEN, "Content-Type": "application/json"
+    })
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return response.status, json.load(response)
+
+
+def main():
+    status, capabilities = request("/capabilities")
+    assert status == 200 and len(capabilities["languages"]) == 4
+    payload = {
+        "schema_version": 1, "request_id": "http-smoke-" + str(time.time_ns()),
+        "mode": "submit", "language_id": 54,
+        "source_archive": {"format": "zip", "content_base64": base64.b64encode(
+            Path("spec/fixtures/r2p/54.zip").read_bytes()).decode()},
+        "test_cases": [{"id": "one", "stdin": ""}, {"id": "two", "stdin": "2\n"}]
+    }
+    start = time.monotonic()
+    status, accepted = request("", payload)
+    assert status == 202
+    assert request("", payload)[1]["token"] == accepted["token"]
+    while time.monotonic() - start < 120:
+        _, result = request("/" + accepted["token"])
+        if result["status"] not in ("queued", "running"):
+            assert result["status"] == "completed", result["status"]
+            assert [item["id"] for item in result["results"]] == ["one", "two"]
+            assert all(base64.b64decode(item["stdout_base64"]) == b"42" for item in result["results"])
+            print("HTTP ZIP evaluation passed in %.3f seconds" % (time.monotonic() - start))
+            return
+        time.sleep(1)
+    raise TimeoutError("Evaluation did not finish")
+
+
+if __name__ == "__main__":
+    main()
