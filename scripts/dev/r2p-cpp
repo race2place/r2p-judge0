@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+test "${R2P_VM_GUEST:-}" = 1
+cd /api
+export R2P_PRIVATE_WORKER=1
+install -d -m 700 -o judge0 /run/r2p
+mount -t tmpfs -o size=64M,nr_inodes=4096,mode=0755 tmpfs /var/local/lib/isolate
+case "${1:-}" in
+  interruption) fixture=r2p_interruption ;;
+  live) ruby spec/integration/r2p_live_interruption.rb; exit ;;
+  failures) fixture=r2p_failures ;;
+  deadline) fixture=r2p_deadline ;;
+  counts) fixture=r2p_counts ;;
+  guards) fixture=r2p_recovery_guards ;;
+  policy) export R2P_MAX_CASES=7 R2P_CPU_MAX_SECONDS=1 R2P_WALL_MAX_SECONDS=3 R2P_MEMORY_MAX_KB=196608; fixture=r2p_restricted ;;
+  suite) fixture=r2p_suite ;;
+  security) fixture=r2p_security ;;
+  zip) fixture=r2p_archives ;;
+  adapters) fixture=r2p_languages ;;
+  "")
+    su -s /bin/bash judge0 -c 'ruby spec/integration/r2p_cpp.rb && ruby spec/integration/r2p_languages.rb'
+    exit ;;
+  *) echo "Unknown fixture" >&2; exit 2 ;;
+esac
+su -s /bin/bash judge0 -c "ruby spec/integration/$fixture.rb"

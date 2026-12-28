@@ -19,3 +19,9 @@ group :development do
   gem 'annotate', '~> 3.0'
   gem 'listen', '~> 3.2'
 end
+group :test do
+  gem 'rspec-rails', '~> 5.1.2'
+  gem 'factory_girl_rails', '4.9.0'
+  gem 'database_cleaner', '1.8.5'
+  gem 'shoulda-matchers', '~> 5.3.0'
+end

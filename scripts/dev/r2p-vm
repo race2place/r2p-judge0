@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run a trusted development script in a disposable, offline QEMU guest.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+vm=$PWD/tmp/r2p-vm
+test -f "$vm/rootfs.img"
+test -f "$1"
+[[ "${2:-last}" =~ ^[a-z]+$ ]]
+tar -cf "$vm/application-${2:-last}.tar" app bin config db lib public spec Gemfile Gemfile.lock Rakefile config.ru
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  -e R2P_TEST_MODE="${2:-}" \
+  -v "$vm/kernel:/kernel:ro" \
+  -v "$vm/gems.img:/gems:ro" \
+  -v "$vm/application-${2:-last}.tar:/application.tar:ro" \
+  -v "$vm/pg.img:/pg:ro" -v "$vm/redis.img:/redis:ro" \
+  -v "$vm/rootfs.img:/disk:ro" -v "$PWD/$1:/task:ro" \
+  -v "$PWD/scripts/dev/r2p-vm-init:/init:ro" \
+  -v "$PWD/scripts/dev/r2p-vm-launch:/launch:ro" \
+  r2p-judge0-vm:jammy bash /launch | tr -d "\r" | tee "$vm/${2:-last}.log"
+grep -qx 'R2P_VM_EXIT=0' "$vm/${2:-last}.log"

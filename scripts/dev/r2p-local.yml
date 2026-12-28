@@ -1,0 +1,21 @@
+services:
+  judge0:
+    image: r2p-judge0-vm:jammy
+    user: "${R2P_UID}:${R2P_GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:2359:2358"]
+    environment:
+      R2P_TEST_MODE: server
+    volumes:
+      - ../../tmp/r2p-vm/kernel:/kernel:ro
+      - ../../tmp/r2p-vm/rootfs.img:/disk:ro
+      - ../../tmp/r2p-vm/pg.img:/pg:ro
+      - ../../tmp/r2p-vm/redis.img:/redis:ro
+      - ../../tmp/r2p-vm/gems.img:/gems:ro
+      - ../../tmp/r2p-vm/application-server.tar:/application.tar:ro
+      - ../../tmp/r2p-vm/dev-token:/dev-token:ro
+      - ./r2p-vm-init:/init:ro
+      - ./r2p-baseline:/task:ro
+      - ./r2p-vm-launch:/launch:ro
+    entrypoint: ["/bin/bash", "/launch"]

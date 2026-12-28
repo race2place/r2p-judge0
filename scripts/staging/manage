@@ -1,0 +1,35 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+file=deploy/r2p/staging.env
+[[ -f "$file" && "$(stat -c %a "$file")" == 600 ]]
+[[ "$(stat -c %u /etc/r2p-staging-host)" == 0 && ! -L /etc/r2p-staging-host ]]
+[[ -f /etc/r2p-staging-host && "$(cat /etc/r2p-staging-host)" == "$(cat /etc/machine-id)" ]]
+[[ "$(docker context show)" == default && -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]
+[[ "$(docker info --format '{{.CgroupVersion}}')" == 1 ]]
+[[ "$(stat -fc %T /sys/fs/cgroup)" != cgroup2fs ]]
+[[ "$(stat -fc %T /run/r2p-staging/boxes)" == tmpfs ]]
+mountpoint -q /run/r2p-staging/boxes
+for controller in memory cpuacct cpuset; do
+  [[ "$(stat -fc %T "/run/r2p-staging/cgroups/$controller")" == cgroupfs ]]
+done
+export R2P_CGROUP_ROOT=/run/r2p-staging/cgroups
+compose=(docker compose --project-name r2p-judge0-staging --env-file "$file" -f deploy/r2p/compose.yml)
+case "${1:-}" in
+  start)
+    for name in null zero random urandom; do
+      device="/run/r2p-staging/devices/$name"
+      mountpoint -q "$device"
+      [[ -c "$device" && "$device" -ef "/dev/$name" ]]
+    done
+    for controller in memory cpuacct cpuset; do
+      [[ "/run/r2p-staging/cgroups/$controller" -ef "/sys/fs/cgroup/$controller/r2p-judge0-staging" ]]
+    done
+    "${compose[@]}" up -d --wait --wait-timeout 120
+    "${compose[@]}" exec -T worker bundle exec rails runner 'R2p::Sandbox.check_environment!'
+    ;;
+  status) "${compose[@]}" ps ;;
+  stop) "${compose[@]}" down ;;
+  logs) "${compose[@]}" logs --tail 100 worker ;;
+  *) echo "Usage: bash scripts/staging/manage start|status|stop|logs" >&2; exit 2 ;;
+esac

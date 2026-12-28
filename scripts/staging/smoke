@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bash scripts/staging/manage status
+python3 scripts/staging/benchmark.py --language 54 --cases 1 --samples 1
+python3 scripts/staging/benchmark.py --language 54 --cases 7 --samples 1

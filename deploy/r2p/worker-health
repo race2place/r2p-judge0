@@ -1,0 +1,4 @@
+#!/usr/bin/env ruby
+path = "/run/r2p/heartbeat"
+exit false unless File.file?(path) && Time.now - File.mtime(path) < Integer(ENV.fetch("R2P_LEASE_SECONDS"))
+Process.kill(0, Integer(File.read(path, 12)))

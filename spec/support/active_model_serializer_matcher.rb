@@ -12,9 +12,9 @@ RSpec::Matchers.define :have_serialized do |unserialized|
     @collection_serializer ||= ActiveModel::Serializer::CollectionSerializer
 
     if object.respond_to?(:map)
-      serializer = @collection_serializer.new(object, serializer: @serializer)
+      serializer = @collection_serializer.new(object, serializer: @serializer, **@options)
     else
-      serializer = @serializer.new(object)
+      serializer = @serializer.new(object, @options)
     end
 
     json = ActiveModelSerializers::Adapter::Attributes.new(serializer, @options).to_json

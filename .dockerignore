@@ -9,3 +9,5 @@ log/*
 scripts/dev/
 srv/
 tmp/*
+deploy/r2p/staging.env
+deploy/r2p/benchmark-*.json

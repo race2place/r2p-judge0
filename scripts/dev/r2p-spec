@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tar -cf tmp/r2p-spec.tar app bin config db lib public spec Gemfile Gemfile.lock Rakefile config.ru .rspec
+project="r2p-spec-$$"
+compose=(docker compose -p "$project" -f scripts/dev/r2p-spec.yml)
+trap '"${compose[@]}" down --volumes' EXIT
+"${compose[@]}" up --abort-on-container-exit --exit-code-from specs

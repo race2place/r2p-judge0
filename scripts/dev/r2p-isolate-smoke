@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run only inside a new, disposable development container with no host mounts.
+# The caller must set this marker; this script never changes host cgroup setup.
+set -euo pipefail
+if [[ ${R2P_DISPOSABLE_SANDBOX_CHECK:-} != 1 || ( ! -f /.dockerenv && ${R2P_VM_GUEST:-} != 1 ) ]]; then
+    printf 'Run only in a dedicated disposable development container.\n' >&2
+    exit 2
+fi
+
+isolate --version
+box_id=0
+cleanup() {
+    isolate --cg -b "$box_id" --cleanup
+}
+trap cleanup EXIT
+
+# Do not omit --cg if this fails: descendant accounting is mandatory.
+box_path=$(isolate --cg -b "$box_id" --init)
+test -d "$box_path/box"
+isolate --cg -b "$box_id" --cg-timing --cg-mem=64000 \
+    --time=1 --wall-time=3 --processes=1 --stack=64000 --fsize=64 \
+    --meta=/tmp/r2p-smoke.meta --run -- /bin/true
+cat /tmp/r2p-smoke.meta
+cleanup
+trap - EXIT
+test ! -e "$box_path"
+printf 'Isolate cgroup initialization, execution and cleanup passed.\n'

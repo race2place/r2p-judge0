@@ -1,0 +1,113 @@
+name: r2p-judge0-staging
+x-runtime: &runtime
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=128m
+    - /api/tmp:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000
+    - /api/log:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000
+  environment: &settings
+    POSTGRES_HOST: db
+    PGCONNECT_TIMEOUT: "5"
+    PGOPTIONS: "-c statement_timeout=5000 -c lock_timeout=2000"
+    POSTGRES_USER: r2p_stage
+    POSTGRES_DB: r2p_stage
+    POSTGRES_PASSWORD: ${R2P_DB_PASSWORD:?}
+    SECRET_KEY_BASE: ${R2P_SECRET_KEY_BASE:?}
+    R2P_MAX_CASES: ${R2P_MAX_CASES:-50}
+    R2P_JOB_SECONDS: ${R2P_JOB_SECONDS:-600}
+    R2P_LEASE_SECONDS: ${R2P_LEASE_SECONDS:-30}
+    R2P_QUEUE_DEPTH: ${R2P_QUEUE_DEPTH:-100}
+    R2P_CLIENT_DEPTH: ${R2P_CLIENT_DEPTH:-25}
+    R2P_RETENTION_HOURS: ${R2P_RETENTION_HOURS:-24}
+    R2P_CPU_MAX_SECONDS: ${R2P_CPU_MAX_SECONDS:-15}
+    R2P_WALL_MAX_SECONDS: ${R2P_WALL_MAX_SECONDS:-15}
+    R2P_MEMORY_MAX_KB: ${R2P_MEMORY_MAX_KB:-512000}
+    R2P_STAGE_ID: ${R2P_STAGE_ID:?}
+    RAILS_LOG_TO_STDOUT: "true"
+  networks: [backend]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+services:
+  db:
+    image: postgres:16.2@sha256:4aea012537edfad80f98d870a36e6b90b4c09b27be7f4b4759d72db863baeebb
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: r2p_stage
+      POSTGRES_USER: r2p_stage
+      POSTGRES_PASSWORD: ${R2P_DB_PASSWORD:?}
+    volumes: [database:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "r2p_stage", "-d", "r2p_stage"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  migrate:
+    <<: *runtime
+    restart: "no"
+    image: r2p-judge0-api:${R2P_IMAGE_TAG:?}
+    command: ["migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  api:
+    <<: *runtime
+    image: r2p-judge0-api:${R2P_IMAGE_TAG:?}
+    environment:
+      <<: *settings
+      R2P_CLIENTS: "staging=${R2P_SERVICE_TOKEN:?}"
+    networks: [backend, frontend]
+    ports: ["127.0.0.1:2359:2358"]
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "uri=URI('http://127.0.0.1:2358/evaluations/health'); h=Net::HTTP.new(uri.host,uri.port,nil); h.read_timeout=3; exit(h.get(uri.path,{'X-R2P-Token'=>ENV.fetch('R2P_CLIENTS').split('=',2).last}).code=='200')"]
+      interval: 15s
+      retries: 4
+      timeout: 6s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  worker:
+    <<: *runtime
+    image: r2p-judge0-worker:${R2P_IMAGE_TAG:?}
+    environment:
+      <<: *settings
+      R2P_PRIVATE_WORKER: "1"
+    init: true
+    healthcheck:
+      test: ["CMD", "ruby", "deploy/r2p/worker-health"]
+      start_period: 75s
+      interval: 10s
+      retries: 3
+      timeout: 4s
+    stop_grace_period: 75s
+    # Only on a dedicated staging VM. Isolate requires namespace mounts and
+    # setuid transitions. Do not grant this service the host's cgroup root.
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SYS_CHROOT, SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, KILL, SYS_RESOURCE]
+    security_opt: ["apparmor=unconfined"]
+    pids_limit: 256
+    mem_limit: 2g
+    memswap_limit: 2g
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m
+      - /api/tmp:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000
+      - /api/log:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000
+    volumes:
+      - worker_state:/run/r2p
+      - /run/r2p-staging/boxes:/var/local/lib/isolate:rw
+      - /run/r2p-staging/devices:/run/r2p-dev:ro
+      - ${R2P_CGROUP_ROOT:?}/memory:/r2p-cgroup/memory:rw
+      - ${R2P_CGROUP_ROOT:?}/cpuacct:/r2p-cgroup/cpuacct:rw
+      - ${R2P_CGROUP_ROOT:?}/cpuset:/r2p-cgroup/cpuset:rw
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+networks:
+  backend: {internal: true}
+  frontend: {}
+volumes:
+  database: {}
+  worker_state: {}

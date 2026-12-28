@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+test "${R2P_ENABLED:-}" = true
+test "${R2P_PRIVATE_WORKER:-}" = 1
+exec bundle exec rails runner 'R2p::Supervisor.run'

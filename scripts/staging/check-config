@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export R2P_RELEASE_ROOT=/run/r2p-release R2P_RELEASE_PORT=2360
+export R2P_RELEASE_CLIENTS=release=TEST_ONLY_012345678901234567890123456789
+export R2P_API_DIGEST=example.invalid/api@sha256:$(openssl rand -hex 32)
+export R2P_WORKER_DIGEST=example.invalid/worker@sha256:$(openssl rand -hex 32)
+export R2P_POSTGRES_DIGEST=example.invalid/postgres@sha256:$(openssl rand -hex 32)
+compose=(docker compose --env-file deploy/r2p/staging.env.example -f deploy/r2p/compose.yml)
+"${compose[@]}" config --quiet
+"${compose[@]}" -f deploy/r2p/production.yml config --format json | python3 -c '
+import json,sys
+model=json.load(sys.stdin)
+assert model["name"]=="r2p-judge0-evaluations"
+services=model["services"]
+assert services["api"]["ports"][0]["published"]=="2360" and len(services["api"]["ports"])==1
+for name,service in services.items():
+    assert "@sha256:" in service["image"] and "privileged" not in service
+    assert "r2p_stage" not in json.dumps(service)
+    assert "/run/r2p-staging" not in json.dumps(service)
+    assert service["environment"].get("R2P_STAGE_ID","")==""
+    assert all(mount["source"] != "/var/run/docker.sock" for mount in service.get("volumes",[]))
+print("staging and release Compose rendering passed")
+'

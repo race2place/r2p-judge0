@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Measure a bounded synthetic workload against the local development guest."""
+import argparse
+import base64
+import concurrent.futures
+import math
+import runpy
+import time
+import uuid
+
+request = runpy.run_path("scripts/dev/r2p-http-check")["request"]
+sources = {
+    54: '#include <iostream>\nint main(){int n;std::cin>>n;std::cout<<n*2;}',
+    62: 'class Main {public static void main(String[] args){System.out.print(new java.util.Scanner(System.in).nextInt()*2);}}',
+    71: 'print(int(input())*2,end="")',
+    63: 'process.stdout.write(String(Number(require("fs").readFileSync(0,"utf8"))*2))',
+}
+
+
+def evaluate(language, count, index):
+    cases = [{"id": str(i), "stdin": str(index * count + i)} for i in range(count)]
+    start = time.monotonic()
+    # The default wall budgets of some runtimes exceed the 600s admission
+    # budget for 50 cases. Make this policy explicit in the workload.
+    limits = {"wall_time_limit": 5.5} if count == 50 else {}
+    status, accepted = request("", {
+        "schema_version": 1, "request_id": str(uuid.uuid4()),
+        "language_id": language, "source_code": sources[language], "limits": limits,
+        "mode": "submit" if index % 2 else "run", "test_cases": cases
+    })
+    assert status == 202
+    while time.monotonic() - start < 600:
+        _, result = request("/" + accepted["token"])
+        if result["status"] in ("queued", "running"):
+            time.sleep(1)
+            continue
+        assert result["status"] == "completed", result["status"]
+        assert len(result["results"]) == count
+        for case, item in zip(cases, result["results"]):
+            assert item["id"] == case["id"] and item["status"] == "executed"
+            assert base64.b64decode(item["stdout_base64"]) == str(int(case["stdin"]) * 2).encode()
+        cpu = sum(item["cpu_time_seconds"] for item in result["results"])
+        return time.monotonic() - start, cpu + result["compilation"]["cpu_time_seconds"]
+    raise TimeoutError("worker timeout")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--language", type=int, choices=sources, default=54)
+    parser.add_argument("--cases", type=int, choices=[1, 5, 20, 50], default=5)
+    parser.add_argument("--samples", type=int, choices=range(1, 51), default=3)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    args = parser.parse_args()
+    start = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        results = list(pool.map(lambda i: evaluate(args.language, args.cases, i), range(args.samples)))
+    elapsed = time.monotonic() - start
+    times = sorted(value[0] for value in results)
+    print(f"language={args.language} cases={args.cases} samples={args.samples} concurrency={args.workers}")
+    print(f"throughput={len(results)/elapsed:.4f} jobs/s mean_cpu={sum(v[1] for v in results)/len(results):.3f}s")
+    for p in (50, 95, 99):
+        print(f"p{p}={times[math.ceil(len(times)*p/100)-1]:.3f}s")

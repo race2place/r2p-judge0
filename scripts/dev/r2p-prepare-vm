@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+vm=$PWD/tmp/r2p-vm
+mkdir -p "$vm"
+docker build -t r2p-judge0-vm:jammy -f - . <<'DOCKER'
+FROM ubuntu:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio linux-image-virtual kmod
+DOCKER
+docker build -t r2p-judge0-spec:1.13.1 -f - . <<'DOCKER'
+FROM judge0/judge0:1.13.1@sha256:6b5d6a66aa19a8e878a52ea3c6a560afc1086734d96e2885b561fd5c6018f082
+USER root
+COPY Gemfile Gemfile.lock /api/
+RUN bundle install --jobs 4 --retry 2
+DOCKER
+make_disk() {
+  local name=$1 image=$2 size=$3
+  if [[ -f "$vm/$name.img" ]]; then return; fi
+  local container
+  container=$(docker create --network none "$image")
+  docker export "$container" > "$vm/$name.tar"
+  docker rm "$container"
+  mkfs.ext4 -q -F -d "$vm/$name.tar" "$vm/$name.img.new" "$size"
+  mv "$vm/$name.img.new" "$vm/$name.img"
+}
+docker run --rm --network none r2p-judge0-vm:jammy cat /boot/vmlinuz > "$vm/kernel"
+make_disk rootfs judge0/judge0:1.13.1 12G
+make_disk pg postgres:16.2 1G
+make_disk redis redis:7.2.4 512M
+docker run --rm --network none --entrypoint tar r2p-judge0-spec:1.13.1 \
+  -C / -cf - --no-recursion opt --recursion opt/.gem > "$vm/gems.tar"
+mkfs.ext4 -q -F -d "$vm/gems.tar" "$vm/gems.img.new" 512M
+mv "$vm/gems.img.new" "$vm/gems.img"

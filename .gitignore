@@ -7,3 +7,6 @@ tmp/*
 coverage/
 srv/
 environment
+deploy/r2p/staging.env
+deploy/r2p/benchmark-*.json
+scripts/staging/__pycache__/

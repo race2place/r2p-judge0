@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+vm=$PWD/tmp/r2p-vm
+export R2P_UID=$(id -u) R2P_GID=$(id -g)
+compose=(docker compose -p r2p-judge0-dev -f scripts/dev/r2p-local.yml)
+case "${1:-}" in
+  start)
+    umask 077
+    if [[ ! -s "$vm/dev-token" ]]; then
+      openssl rand -hex 32 > "$vm/dev-token"
+    fi
+    tar -cf "$vm/application-server.tar" app bin config db lib public spec Gemfile Gemfile.lock Rakefile config.ru scripts/r2p-worker
+    "${compose[@]}" up -d --force-recreate
+    ;;
+  stop) "${compose[@]}" down ;;
+  logs) "${compose[@]}" logs --tail 50 ;;
+  *) echo "Usage: bash scripts/dev/r2p-local start|stop|logs" >&2; exit 2 ;;
+esac

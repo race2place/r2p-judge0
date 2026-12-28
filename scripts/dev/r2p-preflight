@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Read-only host checks. Never contacts Docker, starts services, or changes cgroups.
+set -u
+
+failures=0
+check_command() {
+    if command -v "$1" >/dev/null 2>&1; then
+        printf 'FOUND %s\n' "$1"
+    else
+        printf 'BLOCKED missing %s\n' "$1"
+        failures=$((failures + 1))
+    fi
+}
+
+printf 'R2P development host prerequisites (not an isolation certification)\n'
+if [[ $(uname -s) != Linux ]]; then
+    printf 'BLOCKED Linux required\n'
+    failures=$((failures + 1))
+fi
+check_command docker
+check_command ruby
+check_command bundle
+check_command isolate
+
+# This checkout uses the historical judge0/compilers:1.4.0 image.
+# Do not infer support for cgroup v2 from current upstream Isolate documentation.
+if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
+    printf 'BLOCKED cgroup v2: compatibility with the pinned sandbox is unverified\n'
+    failures=$((failures + 1))
+elif [[ ! -d /sys/fs/cgroup/memory ]]; then
+    printf 'BLOCKED cgroup v1 memory controller is not visible\n'
+    failures=$((failures + 1))
+else
+    printf 'FOUND cgroup v1 memory controller; runtime enforcement still needs testing\n'
+fi
+
+printf 'Host Ruby/Isolate may instead be supplied inside a verified development image.\n'
+printf 'Docker endpoint ownership, namespaces, limits and cleanup require separate validation.\n'
+if (( failures > 0 )); then
+    printf 'BLOCKED %d prerequisite checks; see docs/r2p/LOCAL_SETUP.md\n' "$failures"
+    exit 1
+fi
+printf 'Prerequisites found. Real Isolate integration tests are still required.\n'

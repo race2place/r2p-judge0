@@ -8,8 +8,8 @@ RSpec.describe SubmissionsController, type: :controller do
     it "returns one submission" do
       get :show, params: { token: submission.token }
       json = JSON.parse(response.body)
-      expect(response).to be_success
-      expect(json).to have_serialized(submission).with(SubmissionSerializer)
+      expect(response).to be_successful
+      expect(json).to have_serialized(submission).with(SubmissionSerializer, fields: SubmissionSerializer.default_fields, base64_encoded: true)
     end
 
     it "returns 404" do
@@ -30,7 +30,7 @@ RSpec.describe SubmissionsController, type: :controller do
       it "returns only id of new Submission" do
         post :create, params: attributes_for(:valid_submission)
         json = JSON.parse(response.body)
-        expect(response).to be_success
+        expect(response).to be_successful
         expect(json).to have_serialized(Submission.first).with(SubmissionSerializer, { fields: [:token] })
       end
 

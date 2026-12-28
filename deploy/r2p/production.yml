@@ -1,0 +1,36 @@
+# Review-only release overlay for a new dedicated installation. Compose >=2.24.4.
+# Always render with the base compose.yml and a private release environment.
+name: r2p-judge0-evaluations
+services:
+  db:
+    image: "${R2P_POSTGRES_DIGEST:?}"
+    environment:
+      POSTGRES_USER: r2p_release
+      POSTGRES_DB: r2p_release
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "r2p_release", "-d", "r2p_release"]
+  migrate:
+    image: "${R2P_API_DIGEST:?}"
+    environment: &release
+      R2P_STAGE_ID: ""
+      POSTGRES_USER: r2p_release
+      POSTGRES_DB: r2p_release
+  api:
+    image: "${R2P_API_DIGEST:?}"
+    environment:
+      <<: *release
+      R2P_CLIENTS: "${R2P_RELEASE_CLIENTS:?}"
+    ports: !override ["127.0.0.1:${R2P_RELEASE_PORT:?}:2358"]
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "uri=URI('http://127.0.0.1:2358/evaluations/health'); h=Net::HTTP.new(uri.host,uri.port,nil); h.read_timeout=3; exit(h.get(uri.path,{'X-R2P-Token'=>ENV.fetch('R2P_CLIENTS').split.first.split('=',2).last}).code=='200')"]
+  worker:
+    image: "${R2P_WORKER_DIGEST:?}"
+    environment:
+      <<: *release
+    volumes: !override
+      - worker_state:/run/r2p
+      - ${R2P_RELEASE_ROOT:?}/boxes:/var/local/lib/isolate:rw
+      - ${R2P_RELEASE_ROOT:?}/devices:/run/r2p-dev:ro
+      - ${R2P_RELEASE_ROOT:?}/cgroups/memory:/r2p-cgroup/memory:rw
+      - ${R2P_RELEASE_ROOT:?}/cgroups/cpuacct:/r2p-cgroup/cpuacct:rw
+      - ${R2P_RELEASE_ROOT:?}/cgroups/cpuset:/r2p-cgroup/cpuset:rw
