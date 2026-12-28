@@ -1,0 +1,75 @@
+#!/bin/bash
+# Remove only empty staging resources, including aliases from the original prepare.
+set -euo pipefail
+source "$(dirname "$0")/host.sh"
+check_empty_host
+containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+[[ -z "$containers" ]] || fail "Run bash scripts/staging/manage stop first"
+
+check_plain_dir() {
+  check_directory "$1"
+  if mountpoint -q "$1"; then fail "Unexpected mount at $1"; fi
+}
+
+# Validate the entire layout before detaching any mounts. Never kill tasks,
+# recursively remove files, or use forced/lazy unmounts.
+if [[ -e "$stage" || -L "$stage" ]]; then
+  check_plain_dir "$stage"
+fi
+for dir in "$stage/cgroups" "$stage/devices"; do
+  if [[ -e "$dir" || -L "$dir" ]]; then check_plain_dir "$dir"; fi
+done
+mounts=()
+directories=()
+for controller in "${controllers[@]}"; do
+  check_controller "$controller"
+  alias_path="$stage/cgroups/$controller"
+  if [[ -e "$alias_path" || -L "$alias_path" ]]; then
+    check_directory "$alias_path"
+    if mountpoint -q "$alias_path"; then
+      [[ "$alias_path" -ef "$path" ]] || fail "Unexpected controller alias $alias_path"
+      mounts+=("$alias_path")
+    fi
+    directories+=("$alias_path")
+  fi
+  if [[ -e "$path" || -L "$path" ]]; then
+    check_plain_dir "$path"
+    [[ -f "$path/tasks" && -z "$(cat "$path/tasks" || echo unreadable)" ]] ||
+      fail "Active or unreadable controller $path"
+    children=$(find "$path" -mindepth 1 -maxdepth 1 -type d -print -quit)
+    [[ -z "$children" ]] || fail "Inspect remaining sandbox groups in $path"
+    directories+=("$path")
+  fi
+done
+files=()
+for name in "${devices[@]}"; do
+  device="$stage/devices/$name"
+  [[ -e "$device" || -L "$device" ]] || continue
+  [[ ! -L "$device" ]] || fail "Unexpected symlink $device"
+  if mountpoint -q "$device"; then
+    [[ -c "$device" && "$device" -ef "/dev/$name" ]] || fail "Unexpected device $device"
+    mounts+=("$device")
+  else
+    [[ -f "$device" && ! -s "$device" ]] || fail "Unexpected file $device"
+  fi
+  files+=("$device")
+done
+if [[ -e "$stage/boxes" || -L "$stage/boxes" ]]; then
+  check_directory "$stage/boxes"
+  if mountpoint -q "$stage/boxes"; then
+    check_boxes
+    contents=$(find "$stage/boxes" -mindepth 1 -print -quit)
+    [[ -z "$contents" ]] || fail "Sandbox evidence remains. Inspect before cleanup"
+    mounts+=("$stage/boxes")
+  fi
+fi
+
+for target in "${mounts[@]}"; do umount "$target"; done
+for file in "${files[@]}"; do
+  [[ -f "$file" && ! -s "$file" && ! -L "$file" ]] || fail "Unexpected device backing file $file"
+  unlink "$file"
+done
+for dir in "${directories[@]}" "$stage/cgroups" "$stage/devices" "$stage/boxes" "$stage"; do
+  if [[ -d "$dir" ]]; then rmdir "$dir"; fi
+done
+echo "Staging mounts and empty controller subtrees cleaned"

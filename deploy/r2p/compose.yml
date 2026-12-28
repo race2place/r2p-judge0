@@ -100,9 +100,24 @@ services:
       - worker_state:/run/r2p
       - /run/r2p-staging/boxes:/var/local/lib/isolate:rw
       - /run/r2p-staging/devices:/run/r2p-dev:ro
-      - ${R2P_CGROUP_ROOT:?}/memory:/r2p-cgroup/memory:rw
-      - ${R2P_CGROUP_ROOT:?}/cpuacct:/r2p-cgroup/cpuacct:rw
-      - ${R2P_CGROUP_ROOT:?}/cpuset:/r2p-cgroup/cpuset:rw
+      - type: bind
+        source: /sys/fs/cgroup/memory/r2p-judge0-staging
+        target: /r2p-cgroup/memory
+        bind:
+          create_host_path: false
+          propagation: rprivate
+      - type: bind
+        source: /sys/fs/cgroup/cpuacct/r2p-judge0-staging
+        target: /r2p-cgroup/cpuacct
+        bind:
+          create_host_path: false
+          propagation: rprivate
+      - type: bind
+        source: /sys/fs/cgroup/cpuset/r2p-judge0-staging
+        target: /r2p-cgroup/cpuset
+        bind:
+          create_host_path: false
+          propagation: rprivate
     depends_on:
       migrate: {condition: service_completed_successfully}
 networks:

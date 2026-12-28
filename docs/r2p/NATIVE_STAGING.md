@@ -45,6 +45,11 @@ bash scripts/staging/manage status
 bash scripts/staging/manage logs
 ```
 
+Run `prepare` and `cleanup` as root. Run `manage` as the user who created
+the mode-0600 environment file and has local Docker access. If Docker
+requires root, use `sudo bash scripts/staging/manage ...` for each action.
+Keep the environment file private. The benchmark reads it as its owner.
+
 The preparation script creates dedicated subtrees in the memory,
 cpuacct and cpuset controllers. The worker uses a private cgroup root
 inside the container. The host scratch mount is limited to 64 MiB and
@@ -132,6 +137,39 @@ empty dedicated VM before restarting services. The deployment uses
 persistent volumes and host-specific mounts. Validate the final restart
 procedure on staging before release.
 
+
+## Recover from the old controller aliases
+
+On cgroup v1, a bind mount of a controller subtree also appears in host
+mount discovery as cgroupfs. A runtime selecting that mount as a controller
+root looks for `docker/<container-id>` under the staging subtree. A missing
+`/run/r2p-staging/cgroups/docker/<container-id>` during OCI creation matches
+this failure. Inspect the staging host with
+`findmnt -t cgroup -o TARGET,FSROOT,OPTIONS` before and after cleanup.
+The updated worker binds each `/sys/fs/cgroup/<controller>/r2p-judge0-staging`
+directly at `/r2p-cgroup/<controller>` with private propagation. Docker
+must find each source already present. No host controller aliases are needed.
+
+For a failed start on the marked, dedicated staging VM, keep the existing
+environment file and named volumes. Run from the updated checkout.
+
+```bash
+bash scripts/staging/manage stop
+sudo bash scripts/staging/cleanup
+sudo bash scripts/staging/prepare
+bash scripts/staging/manage start
+bash scripts/staging/manage status
+bash scripts/staging/smoke
+```
+
+Stop and status work even with incomplete mounts. Cleanup can be repeated
+after a partial prepare or cleanup. It requires an empty Docker host and
+no remaining staging containers. It checks legacy mount identities before
+unmounting, refuses active tasks, nested groups and residual sandbox files,
+and removes empty directories only. If it refuses, inspect the reported
+resource and the worker journal before retrying. Preserve the database,
+worker volume, host marker and private environment. Confirm the controller
+aliases are absent and the worker environment check passes on the native host.
 
 ## Native workload matrix
 

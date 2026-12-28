@@ -2,28 +2,28 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 file=deploy/r2p/staging.env
-[[ -f "$file" && "$(stat -c %a "$file")" == 600 ]]
-[[ "$(stat -c %u /etc/r2p-staging-host)" == 0 && ! -L /etc/r2p-staging-host ]]
-[[ -f /etc/r2p-staging-host && "$(cat /etc/r2p-staging-host)" == "$(cat /etc/machine-id)" ]]
-[[ "$(docker context show)" == default && -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]
-[[ "$(docker info --format '{{.CgroupVersion}}')" == 1 ]]
-[[ "$(stat -fc %T /sys/fs/cgroup)" != cgroup2fs ]]
-[[ "$(stat -fc %T /run/r2p-staging/boxes)" == tmpfs ]]
-mountpoint -q /run/r2p-staging/boxes
-for controller in memory cpuacct cpuset; do
-  [[ "$(stat -fc %T "/run/r2p-staging/cgroups/$controller")" == cgroupfs ]]
-done
-export R2P_CGROUP_ROOT=/run/r2p-staging/cgroups
+source scripts/staging/host.sh
+check_host
+[[ -f "$file" && ! -L "$file" && -r "$file" && "$(stat -c %a "$file")" == 600 ]] ||
+  fail "Run manage as the owner of the private mode-0600 staging.env file"
 compose=(docker compose --project-name r2p-judge0-staging --env-file "$file" -f deploy/r2p/compose.yml)
 case "${1:-}" in
   start)
-    for name in null zero random urandom; do
-      device="/run/r2p-staging/devices/$name"
+    [[ ! -e "$stage/cgroups" && ! -L "$stage/cgroups" ]] ||
+      fail "Legacy staging aliases detected. Stop staging and run sudo bash scripts/staging/cleanup"
+    check_directory "$stage"
+    check_directory "$stage/devices"
+    check_boxes
+    for name in "${devices[@]}"; do
+      device="$stage/devices/$name"
       mountpoint -q "$device"
       [[ -c "$device" && "$device" -ef "/dev/$name" ]]
     done
-    for controller in memory cpuacct cpuset; do
-      [[ "/run/r2p-staging/cgroups/$controller" -ef "/sys/fs/cgroup/$controller/r2p-judge0-staging" ]]
+    for controller in "${controllers[@]}"; do
+      check_controller "$controller"
+      check_directory "$path"
+      [[ -f "$path/tasks" ]] ||
+        fail "Missing staging controller $path. Run sudo bash scripts/staging/prepare"
     done
     "${compose[@]}" up -d --wait --wait-timeout 120
     "${compose[@]}" exec -T worker bundle exec rails runner 'R2p::Sandbox.check_environment!'
